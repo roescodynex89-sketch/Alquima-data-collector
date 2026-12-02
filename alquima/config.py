@@ -73,12 +73,9 @@ GEMINI_MODEL = os.getenv(
 )
 
 # Provider priority: successful Qwen first.
-NEWS_LLM_PROVIDERS = [
-    ("groq", "qwen/qwen3.8-27b"),
-    ("groq", "openai/gpt-oss-120b"),
-    ("groq", "openai/gpt-oss-20b"),
-    ("gemini", GEMINI_MODEL),
-]
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
+LLM_TIMEOUT = 120
 
 LLM_TIMEOUT = 90
 LLM_RETRY_DELAYS = (0, 5)
