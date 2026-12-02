@@ -85,3 +85,31 @@ SUMMARY_KEEP_DAYS = 7
 
 NEWS_PER_FEED = 15
 NEWS_MAX_PER_CATEGORY = 20
+
+
+# ---- Feature 04 (Crypto Market Intelligence)
+F04_YAHOO_AUTHORIZED = os.getenv("YAHOO_FINANCE_AUTHORIZED", "").lower() == "true"
+BINANCE_BASE = "https://fapi.binance.com"
+BINANCE_SPOT_BASE = "https://api.binance.com"
+BINANCE_SYMBOL = os.getenv("BINANCE_FUTURES_SYMBOL") or "BTCUSDT"
+BGEOMETRICS_BASE = "https://api.bitcoin-data.com/v1"
+BGEOMETRICS_API_KEY = os.getenv("BGEOMETRICS_API_KEY", "")
+FARSIDE_FLOW_URL = os.getenv("FARSIDE_FLOW_URL", "")
+X_BEARER_TOKEN = os.getenv("X_BEARER_TOKEN", "")
+X_CONTENT_COMPLIANCE_ENABLED = os.getenv(
+    "X_CONTENT_COMPLIANCE_ENABLED", ""
+).lower() == "true"
+OPENROUTER_MODEL = (
+    os.getenv("OPENROUTER_MODEL") or "nvidia/nemotron-3-ultra-550b-a55b:free"
+)
+OPENROUTER_FALLBACK_MODEL = os.getenv("OPENROUTER_FALLBACK_MODEL", "")
+F04_LLM_TIMEOUT = int(os.getenv("F04_LLM_TIMEOUT", "90"))
+F04_LLM_RETRY_DELAYS = (1, 3)
+F04_NEWS_PER_FEED = int(os.getenv("F04_NEWS_PER_FEED", "20"))
+
+F04_YF_TICKERS = {
+    "US10Y": "^TNX",
+    "DXY": "DX-Y.NYB",
+    "USOIL": "CL=F",
+    "UKOIL": "BZ=F",
+}

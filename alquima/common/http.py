@@ -29,3 +29,14 @@ def post(url, params=None, headers=None, json=None, timeout=60):
         json=json,
         timeout=timeout,
     )
+
+
+def put(url, params=None, headers=None, data=None, timeout=60):
+    """PUT helper for provider uploads; callers handle retries and response checks."""
+    return _get_session().put(
+        url,
+        params=params,
+        headers=headers,
+        data=data,
+        timeout=timeout,
+    )

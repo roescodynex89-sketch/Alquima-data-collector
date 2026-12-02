@@ -29,6 +29,14 @@ def init_schema():
     log.info("schema applied")
 
 
+def init_feature04_schema():
+    with open(os.path.join(ROOT, "sql", "feature04_schema.sql"), encoding="utf-8") as f:
+        sql = f.read()
+    with connect() as conn:
+        conn.execute(sql)
+    log.info("Feature 04 schema applied")
+
+
 # ---- ForexFactory cache (used by forecast_ff when DATABASE_URL is set)
 def load_ff_cache():
     with connect() as conn:
@@ -69,10 +77,13 @@ if __name__ == "__main__":
     logger.setup()
     p = argparse.ArgumentParser()
     p.add_argument("--init", action="store_true")
+    p.add_argument("--init-feature04", action="store_true")
     p.add_argument("--ping", action="store_true")
     a = p.parse_args()
     if a.init:
         init_schema()
+    elif a.init_feature04:
+        init_feature04_schema()
     elif a.ping:
         with connect() as c:
             print(c.execute("SELECT now()").fetchone()[0])

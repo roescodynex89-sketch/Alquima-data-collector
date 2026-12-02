@@ -28,16 +28,27 @@ alquima/
 │       ├── slots.py                  # 12-hour slot lifecycle
 │       ├── llm_summary.py            # Groq/Gemini summarization
 │       └── store.py                  # CSV-memory or PostgreSQL storage
+├── features/f4_market_intelligence/  # Feature 04 raw crypto market-intelligence collectors
+│   ├── market.py                     # Yahoo macro snapshots
+│   ├── signals.py                    # Binance, BGeometrics and raw retail signals
+│   ├── content.py                    # Crypto NEWS and official X API collection
+│   ├── summary.py                    # OpenRouter daily summaries
+│   └── storage.py                    # Feature 04 CSV and Neon persistence
 ├── sinks/
 │   ├── csv_sink.py                   # Writes CSV snapshots
 │   └── db_sink.py                    # Upserts macro and market rows
 sql/
 ├── schema.sql                        # Macro, market, cache, and run-history schema
-└── news_schema.sql                   # Raw news and AI-summary schema
+├── news_schema.sql                   # Raw news and AI-summary schema
+└── feature04_schema.sql              # Feature 04 snapshots/signals/content/summaries
 .github/workflows/
 ├── f3-indicators.yml                 # Indicators: every 3 hours
 ├── f3-market.yml                     # Market: every 30 minutes
-└── f3-news.yml                       # News: every hour
+├── f3-news.yml                       # News: every hour
+├── f04-market.yml                    # Market snapshots: every 15 minutes weekdays
+├── f04-derivatives-onchain.yml       # Binance: every 4 hours; daily on-chain calls
+├── f04-news.yml                      # NEWS and X: every hour
+└── f04-daily-summary.yml             # Daily summary: 12:00 UTC
 tests/test_macro_offline.py             # Offline macro smoke test
 legacy/collector.py                      # Legacy single-file implementation; reference only
 ```
@@ -225,3 +236,87 @@ OUT_DIR=/tmp/alquima-test python tests/test_macro_offline.py
 ```
 
 The test mocks FRED, ForexFactory, and Yahoo Finance, verifies expected CSV row counts, and checks key derived fields.
+
+## Feature 04: Crypto Market Intelligence
+
+Feature 04 stores raw source observations only. It does not produce market scores,
+Bullish/Bearish/Neutral verdicts, or market-cycle phases. Express owns those
+business decisions.
+
+### Database setup
+
+Apply the base schema and the Feature 04 additive schema once after setting `DATABASE_URL`:
+
+```bash
+python -m alquima.db --init
+python -m alquima.db --init-feature04
+```
+
+### Local runs
+
+```bash
+# Requires authorized Yahoo automated-data access; CSV is written to OUT_DIR.
+YAHOO_FINANCE_AUTHORIZED=true python -m alquima.features.f4_market_intelligence.market --sink csv
+
+# Public Binance market-data endpoints + Alternative.me and Google Trends RSS.
+python -m alquima.features.f4_market_intelligence.signals --sink csv --group derivatives
+
+# BGeometrics daily observations and, only when configured, an authorized Farside CSV.
+python -m alquima.features.f4_market_intelligence.signals --sink csv --group onchain
+
+# RSS NEWS and public X posts (X remains disabled unless compliance is configured).
+python -m alquima.features.f4_market_intelligence.content --sink csv
+
+# Synchronize stored X posts against official X compliance events (database required).
+python -m alquima.features.f4_market_intelligence.x_compliance
+
+# Summarize the preceding 24 hours from the saved Feature 04 content CSV.
+python -m alquima.features.f4_market_intelligence.summary --sink csv
+```
+
+Use `--sink db` or `--sink both` to persist to Neon. CSV datasets are written as
+`feature04_market.csv`, `feature04_signals.csv`, `feature04_content.csv`, and
+`feature04_daily_summary.csv` under `OUT_DIR`.
+
+### Sources and availability
+
+| Data | Endpoint / collection method | Notes |
+|---|---|---|
+| US10Y, DXY, USOIL, UKOIL | Yahoo Finance via the existing `yfinance` dependency | `yfinance` is an unofficial wrapper, and Yahoo restricts automated use. Feature 04 refuses to collect unless `YAHOO_FINANCE_AUTHORIZED=true`; set it only if the account has permission. |
+| Funding, open interest, futures premium, taker buy/sell volume | Binance USD-M Futures REST: `/fapi/v1/fundingRate`, `/fapi/v1/openInterest`, `/fapi/v1/premiumIndex`, `/futures/data/takerlongshortRatio`; Spot REST `/api/v3/ticker/price` | Public market-data calls; collector uses one result per endpoint and compares futures mark price with Binance spot last price for the premium. Binance endpoint documentation publishes request weights/limits; keep the low-frequency schedule. |
+| MVRV Z-Score, NUPL | BGeometrics `/v1/mvrv-zscore`, `/v1/nupl` | Free plan: 10 requests/hour and 15/day. Metrics are daily; unauthenticated access omits the latest seven days. `BGEOMETRICS_API_KEY` enables the subscribed access available to that account. |
+| Fear & Greed | `https://api.alternative.me/fng/` | Public JSON observations include value, classification, Unix timestamp and update time. |
+| Google Trends | `https://trends.google.com/trending/rss?geo=US` | This is the public trending-search RSS, not a query-based Trends index. Only crypto-related terms in the returned feed are stored; no search-interest score is inferred. |
+| BTC ETF flow | Optional `FARSIDE_FLOW_URL` CSV | Farside’s public HTML table is reachable, but no official machine-readable API or scraping permission was verified. The collector does not scrape it. Configure only an authorized CSV endpoint with `Date` and `Total` columns; otherwise the run is explicitly partial. |
+| Crypto NEWS | CoinDesk, Cointelegraph, The Block, Decrypt, Bitcoin Magazine RSS and Google News RSS for `site:coinmarketcap.com crypto` | RSS availability was checked; each failed feed is logged independently. |
+| Public X content | Official X API v2 recent search, `/2/tweets/search/recent` | Requires an approved developer app and `X_BEARER_TOKEN`; only the most recent seven days are searchable, and X access may be billable under the account’s current plan. No RSSHub/Nitter fallback is used. |
+| X content compliance | Official X API v2 compliance jobs, `/2/compliance/jobs` | Collection is disabled unless `X_CONTENT_COMPLIANCE_ENABLED=true`. The daily workflow submits stored Post IDs, applies delete/rehydrate events, and regenerates affected saved summaries. Enable only for an approved use case with the official API access required for compliance jobs. |
+| Daily summary | OpenRouter `/api/v1/chat/completions` | Default model ID `nvidia/nemotron-3-ultra-550b-a55b:free` was verified in the OpenRouter model catalog. Set a different model or a fallback using the variables below. |
+
+### Feature 04 environment
+
+```dotenv
+DATABASE_URL=
+OUT_DIR=output
+YAHOO_FINANCE_AUTHORIZED=false
+BINANCE_FUTURES_SYMBOL=BTCUSDT
+BGEOMETRICS_API_KEY=
+FARSIDE_FLOW_URL=
+X_BEARER_TOKEN=
+X_CONTENT_COMPLIANCE_ENABLED=false
+OPENROUTER_API_KEY=
+OPENROUTER_MODEL=nvidia/nemotron-3-ultra-550b-a55b:free
+OPENROUTER_FALLBACK_MODEL=
+F04_LLM_TIMEOUT=90
+F04_NEWS_PER_FEED=20
+```
+
+GitHub Actions also needs matching repository secrets/variables. The Feature 04
+workflows run market snapshots every 15 minutes on weekdays, derivatives every
+four hours, on-chain signals daily, NEWS/X hourly, X compliance daily at 10:30 UTC,
+and summaries daily at 12:00 UTC. Configure `X_CONTENT_COMPLIANCE_ENABLED` as a
+repository secret with value `true` only when the approved X app and compliance
+workflow are ready; otherwise X ingestion is explicitly skipped. Existing Feature 03
+workflows and collectors remain separate and unchanged. Collector failures are
+recorded in `collector_runs` as `partial` or `error`; missing sources are not
+replaced with generated or default observations.
