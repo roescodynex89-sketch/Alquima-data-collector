@@ -16,19 +16,29 @@ def collect_indicators():
     rows = []
     ff = forecast_ff.fetch_ff_events()
 
-    def add(indicator, card, series_id, series, unit, extra=None, next_dt=None):
+    def add(indicator, card, series_id, series, unit, extra=None, next_dt=None, mm_raw=None):
         actual_d, actual = series[-1]
         prev = series[-2][1] if len(series) > 1 else None
 
         if indicator in config.FF_MAP:
-            latest_ev, next_ev = forecast_ff.find_ff(ff, indicator)
+            lag = config.FF_REF_LAG_MONTHS.get(indicator)
+            latest_ev, next_ev = forecast_ff.find_ff(ff, indicator, actual_d if lag else None, lag)
         else:
             latest_ev, next_ev = None, None
         fc_latest = forecast_ff.parse_num(latest_ev.get("forecast")) if latest_ev else None
         fc_next = forecast_ff.parse_num(next_ev.get("forecast")) if next_ev else None
 
+        # FF often gives only a m/m forecast (Core PCE); convert it to the YoY we show.
+        is_mm = lambda ev: bool(ev) and (ev.get("title") or "").lower().endswith("m/m")
+        implied = False
+        if mm_raw is not None:
+            if is_mm(latest_ev):
+                fc_latest, implied = forecast_ff.mm_to_yoy(mm_raw, fc_latest, 0), True
+            if is_mm(next_ev):
+                fc_next = forecast_ff.mm_to_yoy(mm_raw, fc_next, 1)
+
         if fc_latest is not None:
-            fc, fc_src, fc_conf = fc_latest, "forexfactory", "high"
+            fc, fc_src, fc_conf = fc_latest, ("forexfactory_mm_implied" if implied else "forexfactory"), "high"
         else:
             fc, fc_src, fc_conf = prev, "fallback_previous_actual", "low"
 
@@ -69,7 +79,8 @@ def collect_indicators():
 
     @job
     def core_pce():
-        add("CORE_PCE", 1, "PCEPILFE", fred.yoy_series(fred.fred_series("PCEPILFE", 30)), "% YoY")
+        raw = fred.fred_series("PCEPILFE", 30)
+        add("CORE_PCE", 1, "PCEPILFE", fred.yoy_series(raw), "% YoY", mm_raw=raw)
 
     @job
     def nfp():

@@ -110,11 +110,30 @@ def parse_num(s):
     except ValueError:
         return None
 
+def _add_months(y, m, n):
+    t = y * 12 + (m - 1) + n
+    return t // 12, t % 12 + 1
 
-def find_ff(events, key):
+
+def mm_to_yoy(raw, mm_pct, ahead):
+    """Turn a month-over-month forecast (%) into an implied YoY (%) using the FRED index levels.
+    raw: [(date, index)] oldest -> newest. ahead=0: forecast for the latest month in raw,
+    ahead=1: forecast for the month after it. Error is about +-0.05pp (m/m is rounded to 0.1)."""
+    if mm_pct is None or len(raw) < 14:
+        return None
+    if ahead == 0:
+        implied, base = raw[-2][1] * (1 + mm_pct / 100), raw[-13][1]
+    else:
+        implied, base = raw[-1][1] * (1 + mm_pct / 100), raw[-12][1]
+    return (implied / base - 1) * 100
+
+
+def find_ff(events, key, actual_date=None, lag_months=None):
     """-> (latest_event, next_event).
-    latest_event: most recent already-happened event (<= LATEST_MAX_AGE_DAYS old);
-                  its forecast belongs to the latest actual.
+    latest_event: its forecast belongs to the latest actual.
+        With actual_date + lag_months: the event that happened in the month `lag_months` after the
+        actual's reference month (so forecast and actual always belong to the same release).
+        Otherwise: the most recent past event (<= LATEST_MAX_AGE_DAYS old).
     next_event:   soonest upcoming event; its forecast belongs to the next release."""
     names = [t.lower() for t in config.FF_MAP[key]]
     now = now_utc()
@@ -128,7 +147,13 @@ def find_ff(events, key):
             continue
         (future if dt >= now else past).append((dt, e))
     latest = None
-    if past:
+    if past and actual_date and lag_months:
+        y, m = int(actual_date[:4]), int(actual_date[5:7])
+        ty, tm = _add_months(y, m, lag_months)
+        same = [(dt, e) for dt, e in past if (dt.year, dt.month) == (ty, tm)]
+        if same:
+            latest = max(same, key=lambda x: x[0])[1]
+    elif past:
         dt, e = max(past, key=lambda x: x[0])
         if (now - dt).days <= config.LATEST_MAX_AGE_DAYS:
             latest = e

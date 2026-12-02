@@ -36,10 +36,16 @@ RELEASE_TIME_NY = {"CPI": (8, 30), "CORE_PCE": (8, 30), "NFP": (8, 30), "UNRATE"
                    "BALANCE_SHEET": (16, 30), "M2": (16, 30)}
 
 # ForexFactory title -> our indicator (USD only). Core PCE m/m removed on purpose:
-# its forecast is a monthly %, which would not match our YoY actual.
+# These indicators report month M in month M+1. A forecast is only paired with the latest actual
+# when the event happened in the month after the actual's reference month. This stops a
+# new release's forecast being paired with the old actual before FRED has updated.
+FF_REF_LAG_MONTHS = {"CPI": 1, "CORE_PCE": 1, "NFP": 1, "UNRATE": 1}
+
+# ForexFactory title -> our indicator (USD only). Core PCE is usually listed as m/m only; the
+# collector converts that m/m forecast into an implied YoY (see forecast_ff.mm_to_yoy).
 FF_MAP = {
     "CPI": ["CPI y/y"],
-    "CORE_PCE": ["Core PCE Price Index y/y"],
+    "CORE_PCE": ["Core PCE Price Index y/y", "Core PCE Price Index m/m"],  # FF usually lists only m/m
     "NFP": ["Non-Farm Employment Change"],
     "UNRATE": ["Unemployment Rate"],
     "FEDFUNDS": ["Federal Funds Rate"],

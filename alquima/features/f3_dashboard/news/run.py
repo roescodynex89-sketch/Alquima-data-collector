@@ -32,10 +32,10 @@ def main(argv=None):
         return 1
 
     summarize = None
-    if config.GEMINI_API_KEY:
+    if config.GEMINI_API_KEY or config.GROQ_API_KEY:
         summarize = llm_summary.summarize
     else:
-        log.warning("GEMINI_API_KEY not set: storing raw news only, no summary.")
+        log.warning("GEMINI_API_KEY and GROQ_API_KEY are not set: storing raw news only, no summary.")
 
     store = MemoryStore() if args.sink == "csv" else DbStore()
     code = 0

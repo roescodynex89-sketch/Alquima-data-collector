@@ -1,19 +1,227 @@
-# alquima-data-collector
+# Alquima Data Collector
 
-Python = collect + process + CSV export + DB ingestion. Scoring/signals live in Express.
+The Alquima data collector gathers, normalizes, and stores the source data used by the Feature 03 dashboard. It is a Python batch collector, not a public API service. The collector is responsible for external-data retrieval and raw derived fields; front-end and back-end teams can consume the PostgreSQL tables/views or the CSV files without running the collectors themselves.
 
-## Run (Ubuntu)
+Bullish/bearish scoring and dashboard signals belong to the Express back end, not this repository.
+
+## Project structure
+
+```text
+alquima/
+├── config.py                         # Environment variables and collector constants
+├── db.py                             # PostgreSQL/Neon connection and run logging
+├── common/
+│   ├── http.py                       # Shared HTTP session and retry behavior
+│   ├── logger.py                     # Console and output/collector.log logging
+│   └── timeutil.py                   # UTC, New York time, and countdown helpers
+├── features/f3_dashboard/
+│   ├── macro/
+│   │   ├── run.py                    # Card 1-3 entry point
+│   │   ├── fred.py                   # FRED observations and release calendars
+│   │   ├── forecast_ff.py            # ForexFactory forecasts and cache
+│   │   ├── indicators.py             # Indicator calculations
+│   │   └── market_yahoo.py           # Yahoo market snapshots
+│   └── news/
+│       ├── run.py                    # Card 5 entry point
+│       ├── sources.py                # RSS feed configuration
+│       ├── fetch.py                  # Feed retrieval and normalization
+│       ├── slots.py                  # 12-hour slot lifecycle
+│       ├── llm_summary.py            # Groq/Gemini summarization
+│       └── store.py                  # CSV-memory or PostgreSQL storage
+├── sinks/
+│   ├── csv_sink.py                   # Writes CSV snapshots
+│   └── db_sink.py                    # Upserts macro and market rows
+sql/
+├── schema.sql                        # Macro, market, cache, and run-history schema
+└── news_schema.sql                   # Raw news and AI-summary schema
+.github/workflows/
+├── f3-indicators.yml                 # Indicators: every 3 hours
+├── f3-market.yml                     # Market: every 30 minutes
+└── f3-news.yml                       # News: every hour
+tests/test_macro_offline.py             # Offline macro smoke test
+legacy/collector.py                      # Legacy single-file implementation; reference only
+```
+
+## Data collection
+
+### Macro indicators: Cards 1-3
+
+The macro collector combines FRED economic series, ForexFactory forecasts, and a 2026 FOMC date list.
+
+| Indicator | Source | Produced fields |
+|---|---|---|
+| CPI | FRED `CPIAUCSL` | Year-over-year actual, previous, forecast, release date |
+| CORE_PCE | FRED `PCEPILFE` | Year-over-year actual, previous, forecast, release date |
+| NFP | FRED `PAYEMS` | Month-over-month change, previous, average of last 3 months |
+| UNRATE | FRED `UNRATE` | Actual, previous, forecast, minimum of previous 12 months, Sahm gap and trigger |
+| FEDFUNDS | FRED `FEDFUNDS`, `DFF`, `DGS2` | Policy/daily rate, 2-year yield spread, FOMC expectation proxy |
+| BALANCE_SHEET | FRED `WALCL` | 4-week change, previous 4-week change, QE/QT status |
+| M2 | FRED `M2SL` | Latest level, year-over-year change, 3-month change |
+
+`forecast_ff.py` fetches the current and next-week USD calendar. It can preserve a previously seen forecast in the ForexFactory cache, then match it to the latest historical event and the next scheduled event. If no forecast is available, the collector uses the latest previous actual with low confidence. The Fed expectation values (`CUT`, `HOLD`, or `HIKE`) are spread-based proxies; they are not CME FedWatch probabilities.
+
+### Market snapshot
+
+The market collector reads one month of daily Yahoo Finance history and stores one snapshot per symbol:
+
+| Dashboard name | Ticker |
+|---|---|
+| US10Y | `^TNX` |
+| DXY | `DX-Y.NYB` |
+| BTC | `BTC-USD` |
+| MSTR | `MSTR` |
+| STRC | `STRC` |
+
+Each record includes the latest close and date, previous close, one-day and one-week changes in absolute and percentage terms, and a one-week rising/falling trend.
+
+### News brief: Card 5
+
+The news pipeline runs hourly:
+
+1. Retrieve the configured RSS feeds from crypto, US macro, crypto-stock, regulation, and geopolitics sources.
+2. Remove HTML and RSS formatting, normalize timestamps, and de-duplicate articles by link.
+3. Assign articles to UTC 12-hour slots (`00:00` or `12:00`).
+4. Use the current slot and any unfinished previous slot for summarization.
+5. Classify each article as relevant or irrelevant and sentiment as `BULLISH`, `BEARISH`, or `NEUTRAL`.
+6. Generate concise sections for Fed/macro, crypto/MSTR, law/geopolitics, and Bitcoin impact.
+7. Finalize ended slots, delete their raw article rows, and prune summaries older than seven days.
+
+Gemini and Groq are supported. The configured provider priority is Groq Qwen, two Groq GPT OSS models, then Gemini. Providers without API keys are skipped. A provider failure triggers retries and then sequential fallback to the next provider. If all providers fail, raw articles remain available for a later retry.
+
+## Running locally
+
+### Requirements
+
+- Python 3.12 or compatible
+- A FRED API key for indicator collection
+- `DATABASE_URL` for PostgreSQL/Neon storage
+- Gemini and/or Groq keys for generated news summaries
 
 ```bash
 python3 -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env        # then put FRED_API_KEY in .env
-python -m alquima.features.f3_dashboard.macro.run --sink csv
 ```
 
-Options: `--part all|market|indicators`, `--sink csv|db|both` (db comes in the next step).
+Create a local `.env` file from the values below. Do not commit real credentials.
 
-Output goes to `output/`: `indicators.csv`, `market.csv`, `collector.log`, `ff_cache.json`.
+```dotenv
+FRED_API_KEY=
+DATABASE_URL=
+GEMINI_API_KEY=
+GEMINI_MODEL=
+GROQ_API_KEY=
+OUT_DIR=output
+```
 
-`legacy/collector.py` is the old single-file version, kept only for reference.
+### Macro collector
+
+```bash
+# Indicators and market data as CSV
+python -m alquima.features.f3_dashboard.macro.run --sink csv
+
+# All macro data to Neon/PostgreSQL
+python -m alquima.features.f3_dashboard.macro.run --sink db
+
+# CSV and database
+python -m alquima.features.f3_dashboard.macro.run --sink both
+
+# One part only
+python -m alquima.features.f3_dashboard.macro.run --sink csv --part indicators
+python -m alquima.features.f3_dashboard.macro.run --sink csv --part market
+```
+
+Expected CSV output:
+
+```text
+output/
+├── indicators.csv
+├── market.csv
+├── news_raw.csv
+├── news_slot_summaries.csv
+├── ff_cache.json
+└── collector.log
+```
+
+The local `--sink csv` mode is useful for dry runs and is not the source of truth for dashboard data. It does not write news to PostgreSQL.
+
+### News collector
+
+```bash
+# Fetch and summarize; write preview CSV files
+python -m alquima.features.f3_dashboard.news.run --sink csv
+
+# Fetch, summarize, and store in PostgreSQL
+python -m alquima.features.f3_dashboard.news.run --sink db
+```
+
+When neither a Gemini nor a Groq key is set, the news runner stores raw news but does not create an AI summary.
+
+### Database setup
+
+```bash
+# Test the PostgreSQL/Neon connection
+python -m alquima.db --ping
+
+# Apply macro, market, forecast-cache, and run-history tables/views
+python -m alquima.db --init
+
+# Apply news tables
+psql "$DATABASE_URL" -f sql/news_schema.sql
+```
+
+The database scripts are designed to be safely re-run.
+
+## Database contract
+
+Back-end consumers should use the convenience views and latest-row indexes where possible.
+
+| Object | Purpose |
+|---|---|
+| `macro_latest` | Latest row for each macro indicator |
+| `macro_indicators` | Historical indicator records; newest per indicator via `collected_at` |
+| `market_latest` | Latest snapshot for each market symbol |
+| `market_prices` | Market history; market rows older than 90 days are pruned |
+| `ff_events_cache` | Recently observed ForexFactory USD events |
+| `collector_runs` | Collector status, row count, and error summary for stale-data checks |
+| `news_slot_summaries` | One AI market brief per 12-hour slot |
+| `news_raw` | Raw articles during the active retention window |
+
+Important back-end behavior:
+
+- Macro and market writes use `(indicator, collected_at)` or `(name, collected_at)` unique keys. Re-running the same collection does not duplicate rows.
+- `countdown` is intentionally not stored. Calculate it from `next_release` because it becomes stale.
+- Market history is retained for 90 days.
+- News summaries are retained for seven days. Raw news is deleted after the slot is finalized.
+- News timestamps are UTC. Slot starts are `00:00` and `12:00` UTC.
+- `forecast_confidence` is `high` for a ForexFactory forecast and `low` when the previous actual is used as a fallback.
+- `collector_runs.status` is `ok`, `partial`, or `error`.
+
+## Automation
+
+GitHub Actions run the collectors using the repository secrets:
+
+```text
+FRED_API_KEY
+DATABASE_URL
+GEMINI_API_KEY
+GROQ_API_KEY
+```
+
+The workflows run on:
+
+- Indicators: every 3 hours
+- Market: every 30 minutes
+- News: every hour
+
+Each workflow writes directly to Neon/PostgreSQL and has concurrency protection to prevent overlapping runs for the same job.
+
+## Tests
+
+Run the offline macro smoke test from the repository root:
+
+```bash
+OUT_DIR=/tmp/alquima-test python tests/test_macro_offline.py
+```
+
+The test mocks FRED, ForexFactory, and Yahoo Finance, verifies expected CSV row counts, and checks key derived fields.
